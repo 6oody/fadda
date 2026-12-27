@@ -4343,11 +4343,7 @@ fn build_cleaner_smart_panel(
             .iter()
             .any(|d| d.letter.eq_ignore_ascii_case(&state.cleaner_drive));
     let unknown_files = state.file_candidates_require_full_analysis();
-    let findings: Vec<_> = state
-        .inventory
-        .as_ref()
-        .map(|i| i.visible_smart_findings().collect())
-        .unwrap_or_default();
+    let findings: Vec<_> = state.smart_display_rows().collect();
     let dup_wasted: u64 = state
         .inventory
         .as_ref()
@@ -4383,19 +4379,24 @@ fn build_cleaner_smart_panel(
         }
         None => "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي".into(),
     };
-    let sel_bytes: u64 = findings
-        .iter()
-        .filter(|f| f.offers_manual_quarantine() && state.selected_smart_ids.contains(&f.id))
-        .map(|f| f.size_bytes)
-        .sum();
+    use crate::state::SmartSelectionProjection;
+    let selection = state.smart_selection_projection();
+    let (sel_cnt, sel_bytes, invalid_selection) = match &selection {
+        SmartSelectionProjection::Current {
+            rows,
+            logical_bytes,
+        } => (rows.len(), *logical_bytes, false),
+        SmartSelectionProjection::Empty => (0, 0, false),
+        SmartSelectionProjection::Invalid => (0, 0, true),
+    };
     let selectable_count = findings
         .iter()
         .filter(|f| f.offers_manual_quarantine())
         .count();
-    let sel_cnt = findings
+    let all_selected = findings
         .iter()
-        .filter(|f| f.offers_manual_quarantine() && state.selected_smart_ids.contains(&f.id))
-        .count();
+        .filter(|f| f.offers_manual_quarantine())
+        .all(|f| state.selected_smart_ids.contains(&f.id));
 
     // Summary & quarantine action bar; no disabled-looking actions on an observation-only result.
     let compact = w < 500.0;
@@ -4478,7 +4479,13 @@ fn build_cleaner_smart_panel(
             } else {
                 format!("{selectable_count} متاح للحجر • {observation_count} للعرض فقط")
             },
-            "اختار العناصر اللي عايز تنقلها للحجر.",
+            if invalid_selection {
+                "أعد تحديد العناصر."
+            } else if state.smart_display_has_more() {
+                "الكل يخص المعروض فقط."
+            } else {
+                "اختار العناصر اللي عايز تنقلها للحجر."
+            },
         )
     };
     let text_offset = if selectable_count > 0 && !compact {
@@ -4516,7 +4523,9 @@ fn build_cleaner_smart_panel(
     if selectable_count > 0 {
         b.button(
             Rect::new(bar.x + 14.0, bar.y + action_y, quarantine_w, 34.0),
-            &if sel_cnt == 0 {
+            &if invalid_selection {
+                "أعد الاختيار".into()
+            } else if sel_cnt == 0 {
                 "حدد عناصر للحجر".into()
             } else if compact {
                 format!(
@@ -4530,12 +4539,12 @@ fn build_cleaner_smart_panel(
             Color::rgb(12, 102, 52),
             Color::WHITE,
             None,
-            sel_cnt > 0 && !state.cleaner_busy && !state.pending_recovery_request(),
+            state.can_submit_smart_selection(&selection),
             UiAction::QuarantineSelectedSmart,
         );
         b.button(
             Rect::new(bar.x + select_all_x, bar.y + action_y, 76.0, 34.0),
-            if sel_cnt == selectable_count {
+            if all_selected {
                 "إلغاء"
             } else {
                 "الكل"
@@ -4550,10 +4559,14 @@ fn build_cleaner_smart_panel(
     }
     if wide_selection_detail {
         b.text(
-            format!(
-                "المختار: {sel_cnt} • الحجم المنطقي: {}",
-                format_bytes_human(sel_bytes)
-            ),
+            if invalid_selection {
+                "الاختيار اتغيّر؛ أعد تحديد العناصر.".into()
+            } else {
+                format!(
+                    "المختار: {sel_cnt} • الحجم المنطقي: {}",
+                    format_bytes_human(sel_bytes)
+                )
+            },
             Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 22.0),
             11.5,
             TextWeight::SemiBold,
@@ -4595,7 +4608,7 @@ fn build_cleaner_smart_panel(
     }
     y += bar.h + 12.0;
 
-    let count = findings.len().min(150);
+    let count = findings.len();
     if count == 0 {
         return y;
     }
@@ -10603,8 +10616,13 @@ mod tests {
                 .iter()
                 .any(|h| h.action == UiAction::ToggleSmartFinding(folder.id.clone())));
             assert!(!has(&b, "حجر المختار (1"));
+            assert!(has(&b, "أعد الاختيار"));
+            assert!(!b
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::QuarantineSelectedSmart));
             if w >= 500.0 {
-                assert!(has(&b, "المختار: 0 • الحجم المنطقي: 0 B"));
+                assert!(has(&b, "الاختيار اتغيّر؛ أعد تحديد العناصر."));
                 assert!(!has(&b, "المختار: 1 •"));
             } else {
                 assert!(!has(&b, "المختار: 0 • الحجم المنطقي:"));
@@ -17699,6 +17717,7 @@ mod tests {
                 state.tab = ActiveTab::Cleaner;
                 state.theme = theme;
                 state.cleaner_drive = "G".into();
+                state.clean_scan_id = 73;
                 state.completed_clean_scan = Some(73);
                 let safe = PathBuf::from(r"G:\Fixture\safe-review");
                 state.analyzed_items[0].path = safe.clone();
@@ -18841,6 +18860,7 @@ mod tests {
 
         let mut state = cleaner_count_grid_fixture(4, 4);
         state.cleaner_subtab = CleanerSubTab::Smart;
+        state.clean_scan_id = 17;
         let finding = &mut state.inventory.as_mut().unwrap().smart_findings[0];
         finding.category = SmartFileCategory::OldInstaller;
         let id = finding.id.clone();
@@ -19045,9 +19065,6 @@ mod tests {
     fn smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes() {
         use crate::smart_review_display::SMART_REVIEW_ORDER_AR;
         use SmartFileCategory::*;
-        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
-        state.tab = ActiveTab::Cleaner;
-        state.cleaner_subtab = CleanerSubTab::Smart;
         // Source order intentionally stands in for the existing descending
         // logical-size projection. This is a scene fixture, not a classifier run.
         let mut max = smart_layout_finding("max-recorded", ObservationOnly, 0);
@@ -19061,19 +19078,13 @@ mod tests {
         let cache = smart_layout_finding("possible-cache", TempOrCache, 5);
         let zero = smart_layout_finding("zero-recorded", ObservationOnly, 0);
         let expected = vec![max, duplicate, leftover, installer, system, cache, zero];
+        let mut state = crate::state::smart_selection_fixture(expected.clone());
         state.selected_smart_ids.extend([
             expected[0].id.clone(),
             expected[1].id.clone(),
             expected[3].id.clone(),
             expected[6].id.clone(),
         ]);
-        state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
-                retained: 1,
-            },
-            smart_findings: expected.clone(),
-            ..Default::default()
-        });
         let before_selection = state.selected_smart_ids.clone();
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             let mut b = Builder::new(Palette::for_theme(theme), None, None);
@@ -19109,8 +19120,8 @@ mod tests {
                 "صفر مسجّل",
                 "عند الحد",
                 "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي",
-                "حجر المختار",
-                "المختار: 1 • الحجم المنطقي: 7.0 MB",
+                "أعد الاختيار",
+                "الاختيار اتغيّر؛ أعد تحديد العناصر.",
             ] {
                 assert!(texts.contains(&text), "missing {text}");
             }
@@ -19143,14 +19154,30 @@ mod tests {
                 .hits
                 .iter()
                 .any(|hit| hit.action == UiAction::ToggleSmartSelectAll));
-            assert!(b
+            // A formerly trimmed mixed selection now refuses the entire request.
+            assert!(!b
                 .hits
                 .iter()
                 .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
             assert_eq!(state.selected_smart_ids, before_selection);
+            state.selected_smart_ids.clear();
+            state.selected_smart_ids.insert(expected[3].id.clone());
+            let mut valid = Builder::new(Palette::for_theme(theme), None, None);
+            build_cleaner_smart_panel(&mut valid, &state, 30.0, 20.0, 532.0);
+            assert!(valid
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+            for text in ["حجر المختار", "المختار: 1 • الحجم المنطقي: 7.0 MB"]
+            {
+                assert!(valid.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text: actual, .. } if actual == text
+                )));
+            }
+            state.selected_smart_ids = before_selection.clone();
             assert_eq!(state.inventory.as_ref().unwrap().smart_findings, expected);
         }
-        println!("SMART_REVIEW_SCENE seven_rows_source_order=true two_themes=true bounded_hints_no_old_or_verified_match_claim=true recorded_logical_and_unknown_zero_max=true original_reason_preserved=true duplicate_route_separate=true manual_action_gates_unchanged=true no_live_render=true");
+        println!("SMART_REVIEW_SCENE seven_rows_source_order=true two_themes=true bounded_hints_no_old_or_verified_match_claim=true recorded_logical_and_unknown_zero_max=true original_reason_preserved=true duplicate_route_separate=true invalid_mixed_selection_refused=true valid_current_selection_preserved=true no_live_render=true");
     }
 
     #[test]
@@ -19201,24 +19228,25 @@ mod tests {
 
     #[test]
     fn smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls() {
-        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
-        state.tab = ActiveTab::Cleaner;
-        state.cleaner_subtab = CleanerSubTab::Smart;
         let eligible = smart_layout_finding("eligible", SmartFileCategory::OldInstaller, 2);
         let observation =
             smart_layout_finding("observation", SmartFileCategory::ObservationOnly, 9);
         let eligible_action = UiAction::ToggleSmartFinding(eligible.id.clone());
         let observation_action = UiAction::ToggleSmartFinding(observation.id.clone());
+        let mut state =
+            crate::state::smart_selection_fixture(vec![eligible.clone(), observation.clone()]);
         state
             .selected_smart_ids
             .extend([eligible.id.clone(), observation.id.clone()]);
-        state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
-                retained: 1,
-            },
-            smart_findings: vec![eligible, observation],
-            ..Default::default()
-        });
+        let invalid = build_scene(&state, 820.0, 720.0, None, None);
+        assert!(!invalid
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+        assert!(invalid.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "الاختيار اتغيّر؛ أعد تحديد العناصر."
+        )));
+        state.selected_smart_ids.remove(&observation.id);
 
         let ready = build_scene(&state, 820.0, 720.0, None, None);
         let has_target = |action: &UiAction| ready.hits.iter().any(|hit| &hit.action == action);
@@ -19246,18 +19274,9 @@ mod tests {
         use crate::state::{ActionResult, WorkerEvent};
 
         const OLD_NAME: &str = "old-smart-fixture.txt";
-        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
-        state.tab = ActiveTab::Cleaner;
-        state.cleaner_subtab = CleanerSubTab::Smart;
         let finding = smart_layout_finding(OLD_NAME, SmartFileCategory::OldInstaller, 1);
+        let mut state = crate::state::smart_selection_fixture(vec![finding.clone()]);
         state.selected_smart_ids.insert(finding.id.clone());
-        state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
-                retained: 1,
-            },
-            smart_findings: vec![finding],
-            ..Default::default()
-        });
 
         let draws = |scene: &Scene, phrase: &str| {
             scene.cmds.iter().any(|cmd| {

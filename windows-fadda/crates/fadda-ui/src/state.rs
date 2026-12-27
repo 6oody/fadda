@@ -23,7 +23,7 @@ use crate::recovery_recorded_text::RecoveryTextBinding;
 pub use crate::recovery_recorded_text::{RecoveryTextAction, RecoveryTextCommand};
 use crate::UiSummary;
 use fadda_core::{
-    drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings,
+    drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, SmartFinding,
     TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
@@ -566,6 +566,18 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
 
 pub const SAFE_PAGE_SIZE: usize = 40;
 pub(crate) const UNDELETE_VISIBLE_CAP: usize = 250;
+
+// Keep the review and selected subset inside the existing rendered row cap.
+const SMART_RENDERED_CAP: usize = 150;
+
+pub(crate) enum SmartSelectionProjection<'a> {
+    Empty,
+    Invalid,
+    Current {
+        rows: Vec<&'a SmartFinding>,
+        logical_bytes: u64,
+    },
+}
 
 /// A frozen, explicit selection from one completed GUI scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2649,6 +2661,85 @@ impl AppState {
         self.inventory_progress.accept(message)
     }
 
+    pub(crate) fn smart_display_rows(&self) -> impl Iterator<Item = &SmartFinding> {
+        self.inventory
+            .iter()
+            .flat_map(|inventory| inventory.visible_smart_findings())
+            .take(SMART_RENDERED_CAP)
+    }
+
+    pub(crate) fn smart_display_has_more(&self) -> bool {
+        self.inventory.as_ref().is_some_and(|inventory| {
+            inventory
+                .visible_smart_findings()
+                .nth(SMART_RENDERED_CAP)
+                .is_some()
+        })
+    }
+
+    // This is only current review membership, not proof or volume identity.
+    // Do not silently submit a smaller subset of a stale or ambiguous selection.
+    pub(crate) fn smart_selection_projection(&self) -> SmartSelectionProjection<'_> {
+        if self.selected_smart_ids.is_empty() {
+            return SmartSelectionProjection::Empty;
+        }
+        if self.completed_clean_scan != Some(self.clean_scan_id)
+            || self.summary.is_none()
+            || !self.inventory.as_ref().is_some_and(|inventory| {
+                inventory
+                    .drive_letter
+                    .eq_ignore_ascii_case(&self.cleaner_drive)
+            })
+            || !self
+                .drives
+                .iter()
+                .any(|drive| drive.letter.eq_ignore_ascii_case(&self.cleaner_drive))
+            || self.selected_smart_ids.len() > SMART_RENDERED_CAP
+        {
+            return SmartSelectionProjection::Invalid;
+        }
+
+        let count = self.selected_smart_ids.len();
+        let mut rows = Vec::with_capacity(count);
+        let mut ids = HashSet::with_capacity(count);
+        let mut paths = HashSet::with_capacity(count);
+        let mut logical_bytes = 0u64;
+        for finding in self
+            .smart_display_rows()
+            .filter(|finding| self.selected_smart_ids.contains(&finding.id))
+        {
+            if !finding.offers_manual_quarantine()
+                || !ids.insert(&finding.id)
+                || !paths.insert(finding.path.as_path())
+            {
+                return SmartSelectionProjection::Invalid;
+            }
+            let Some(sum) = logical_bytes.checked_add(finding.size_bytes) else {
+                return SmartSelectionProjection::Invalid;
+            };
+            logical_bytes = sum;
+            rows.push(finding);
+        }
+        if rows.len() != count {
+            return SmartSelectionProjection::Invalid;
+        }
+        SmartSelectionProjection::Current {
+            rows,
+            logical_bytes,
+        }
+    }
+
+    pub(crate) fn can_submit_smart_selection(
+        &self,
+        selection: &SmartSelectionProjection<'_>,
+    ) -> bool {
+        self.tab == ActiveTab::Cleaner
+            && self.cleaner_subtab == CleanerSubTab::Smart
+            && !self.cleaner_busy
+            && !self.pending_recovery_request()
+            && matches!(selection, SmartSelectionProjection::Current { .. })
+    }
+
     pub fn safe_page_count(&self) -> usize {
         self.pending_clean
             .as_ref()
@@ -4198,6 +4289,51 @@ impl AppState {
         });
         s
     }
+}
+
+#[cfg(test)]
+pub(crate) fn smart_selection_fixture_finding(id: &str, size_bytes: u64) -> SmartFinding {
+    SmartFinding {
+        id: id.into(),
+        path: PathBuf::from(format!("synthetic-{id}")),
+        name: id.into(),
+        size_bytes,
+        file_count: 1,
+        age_days: 1,
+        category: fadda_core::SmartFileCategory::OldInstaller,
+        reason_ar: "مراجعة".into(),
+        review_origin: fadda_core::SmartReviewOrigin::Unavailable,
+        is_dir: false,
+        selected: false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn smart_selection_fixture(findings: Vec<SmartFinding>) -> AppState {
+    let mut state = AppState::new("synthetic".into(), false, false, false);
+    state.tab = ActiveTab::Cleaner;
+    state.cleaner_subtab = CleanerSubTab::Smart;
+    state.cleaner_drive = "G".into();
+    state.drives = vec![archive_test_drive("G")];
+    state.drives_loaded = true;
+    state.drives_busy = false;
+    let scan_id = state.begin_clean_scan();
+    state.apply_event(WorkerEvent::Analyzed {
+        drive: "G".into(),
+        scan_id,
+        summary: UiSummary::from_items(&[], 1, false, None, None, None),
+        items: vec![],
+        inventory: Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: findings.len(),
+            },
+            smart_findings: findings,
+            ..Default::default()
+        }),
+        has_quarantine: false,
+    });
+    state
 }
 
 #[cfg(test)]
@@ -6639,6 +6775,134 @@ mod tests {
             assert_eq!(state.duplicate_review.outcome(), Some(&Ok(report)));
         }
         println!("LOCAL_RETENTION_MUTATION_RECEIPTS synthetic_error_receipts=3 intent_retired=true historical_report_and_paths_unchanged=true no_worker_or_mutation=true");
+    }
+
+    #[test]
+    fn smart_selection_projection_keeps_current_order_and_denies_ambiguous_scope() {
+        let fixture = || {
+            let mut state = smart_selection_fixture(vec![
+                smart_selection_fixture_finding("third", 7),
+                smart_selection_fixture_finding("first", 11),
+                smart_selection_fixture_finding("second", 13),
+            ]);
+            state
+                .selected_smart_ids
+                .extend(["second".into(), "third".into()]);
+            state
+        };
+        let mut state = fixture();
+        let selection = state.smart_selection_projection();
+        assert!(state.can_submit_smart_selection(&selection));
+        let SmartSelectionProjection::Current {
+            rows,
+            logical_bytes,
+        } = selection
+        else {
+            panic!("current selection");
+        };
+        assert_eq!(logical_bytes, 20);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["third", "second"]
+        );
+        assert_eq!(rows[0].path, PathBuf::from("synthetic-third"));
+        assert_eq!(rows[1].path, PathBuf::from("synthetic-second"));
+        state.selected_smart_ids.clear();
+        assert!(matches!(
+            state.smart_selection_projection(),
+            SmartSelectionProjection::Empty
+        ));
+
+        for case in 0..10 {
+            let mut state = fixture();
+            match case {
+                0 => state.completed_clean_scan = None,
+                1 => state.clean_scan_id = state.clean_scan_id.wrapping_add(1),
+                2 => state.summary = None,
+                3 => state.inventory.as_mut().unwrap().drive_letter = "H".into(),
+                4 => state.drives.clear(),
+                5 => {
+                    state.selected_smart_ids.insert("unmatched".into());
+                }
+                6 => {
+                    state.inventory.as_mut().unwrap().smart_findings[1].id = "third".into();
+                }
+                7 => {
+                    state.inventory.as_mut().unwrap().smart_findings[2].path =
+                        PathBuf::from("synthetic-third");
+                }
+                8 => {
+                    state.inventory.as_mut().unwrap().smart_findings[2].category =
+                        fadda_core::SmartFileCategory::ObservationOnly;
+                }
+                _ => state.inventory.as_mut().unwrap().smart_findings[2].size_bytes = u64::MAX,
+            }
+            let selection = state.smart_selection_projection();
+            assert!(
+                matches!(selection, SmartSelectionProjection::Invalid),
+                "{case}"
+            );
+            assert!(!state.can_submit_smart_selection(&selection), "{case}");
+        }
+        let mut state = fixture();
+        state.cleaner_busy = true;
+        assert!(matches!(
+            state.smart_selection_projection(),
+            SmartSelectionProjection::Current {
+                logical_bytes: 20,
+                ..
+            }
+        ));
+        assert!(!state.can_submit_smart_selection(&state.smart_selection_projection()));
+        state.cleaner_busy = false;
+        state.tab = ActiveTab::Settings;
+        assert!(!state.can_submit_smart_selection(&state.smart_selection_projection()));
+    }
+
+    #[test]
+    fn smart_selection_projection_never_includes_unrendered_or_unrecorded_rows() {
+        let mut state = smart_selection_fixture(
+            (0..151)
+                .map(|i| smart_selection_fixture_finding(&format!("row-{i}"), 1))
+                .collect(),
+        );
+        assert_eq!(state.smart_display_rows().count(), 150);
+        assert!(state.smart_display_has_more());
+        state.selected_smart_ids.insert("row-149".into());
+        assert!(matches!(
+            state.smart_selection_projection(),
+            SmartSelectionProjection::Current {
+                logical_bytes: 1,
+                ..
+            }
+        ));
+        state.selected_smart_ids.insert("row-150".into());
+        assert!(matches!(
+            state.smart_selection_projection(),
+            SmartSelectionProjection::Invalid
+        ));
+
+        let mut folder = smart_selection_fixture_finding("folder", 9);
+        folder.is_dir = true;
+        let mut state = smart_selection_fixture(vec![
+            folder,
+            smart_selection_fixture_finding("old-file", 10),
+        ]);
+        state.inventory.as_mut().unwrap().file_candidate_coverage =
+            fadda_core::FileCandidateCoverage::RequiresFullAnalysis;
+        state.selected_smart_ids.insert("folder".into());
+        assert!(matches!(
+            state.smart_selection_projection(),
+            SmartSelectionProjection::Current {
+                logical_bytes: 9,
+                ..
+            }
+        ));
+        state.selected_smart_ids.insert("old-file".into());
+        assert!(matches!(
+            state.smart_selection_projection(),
+            SmartSelectionProjection::Invalid
+        ));
     }
 
     #[test]
