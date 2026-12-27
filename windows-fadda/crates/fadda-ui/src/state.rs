@@ -8064,3 +8064,7 @@ mod tests {
         println!("ANALYZED_LOCAL_RESET_GATE cases={passed}/5 exact_retirement=true nonretired_owners=true small_unchanged=true no_worker=true");
     }
 }
+
+#[cfg(test)]
+#[path = "state_receipt_empty_retention_qa.rs"]
+mod state_receipt_empty_retention_qa;
