@@ -87,7 +87,6 @@ fn count_scope<T>(work: impl FnOnce() -> T) -> (T, Events) {
     (value, events)
 }
 
-
 const FLOOR: usize = 1_048_576;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,21 +117,126 @@ struct Case {
 // overlap is already handled by the existing apply_drives release path;
 // the held post-clear helper must not perform another release.
 const CASES: [Case; 15] = [
-    Case { label: "stable-deleted-ok", kind: Kind::Deleted, outcome: Outcome::Ok, count: 24_000, missing: false, receipt_clears: true },
-    Case { label: "stable-deleted-info", kind: Kind::Deleted, outcome: Outcome::Info, count: 24_000, missing: false, receipt_clears: false },
-    Case { label: "stable-deleted-err", kind: Kind::Deleted, outcome: Outcome::Err, count: 24_000, missing: false, receipt_clears: false },
-    Case { label: "stable-quarantined-ok", kind: Kind::Quarantined, outcome: Outcome::Ok, count: 24_000, missing: false, receipt_clears: true },
-    Case { label: "stable-quarantined-info", kind: Kind::Quarantined, outcome: Outcome::Info, count: 24_000, missing: false, receipt_clears: true },
-    Case { label: "stable-quarantined-err", kind: Kind::Quarantined, outcome: Outcome::Err, count: 24_000, missing: false, receipt_clears: true },
-    Case { label: "stable-undone-ok", kind: Kind::Undone, outcome: Outcome::Ok, count: 24_000, missing: false, receipt_clears: true },
-    Case { label: "stable-undone-info", kind: Kind::Undone, outcome: Outcome::Info, count: 24_000, missing: false, receipt_clears: false },
-    Case { label: "stable-undone-err", kind: Kind::Undone, outcome: Outcome::Err, count: 24_000, missing: false, receipt_clears: true },
-    Case { label: "small-deleted-ok", kind: Kind::Deleted, outcome: Outcome::Ok, count: 47, missing: false, receipt_clears: true },
-    Case { label: "small-quarantined-err", kind: Kind::Quarantined, outcome: Outcome::Err, count: 47, missing: false, receipt_clears: true },
-    Case { label: "small-undone-err", kind: Kind::Undone, outcome: Outcome::Err, count: 47, missing: false, receipt_clears: true },
-    Case { label: "missing-deleted-err", kind: Kind::Deleted, outcome: Outcome::Err, count: 24_000, missing: true, receipt_clears: false },
-    Case { label: "missing-quarantined-info", kind: Kind::Quarantined, outcome: Outcome::Info, count: 24_000, missing: true, receipt_clears: true },
-    Case { label: "missing-undone-info", kind: Kind::Undone, outcome: Outcome::Info, count: 24_000, missing: true, receipt_clears: false },
+    Case {
+        label: "stable-deleted-ok",
+        kind: Kind::Deleted,
+        outcome: Outcome::Ok,
+        count: 24_000,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "stable-deleted-info",
+        kind: Kind::Deleted,
+        outcome: Outcome::Info,
+        count: 24_000,
+        missing: false,
+        receipt_clears: false,
+    },
+    Case {
+        label: "stable-deleted-err",
+        kind: Kind::Deleted,
+        outcome: Outcome::Err,
+        count: 24_000,
+        missing: false,
+        receipt_clears: false,
+    },
+    Case {
+        label: "stable-quarantined-ok",
+        kind: Kind::Quarantined,
+        outcome: Outcome::Ok,
+        count: 24_000,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "stable-quarantined-info",
+        kind: Kind::Quarantined,
+        outcome: Outcome::Info,
+        count: 24_000,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "stable-quarantined-err",
+        kind: Kind::Quarantined,
+        outcome: Outcome::Err,
+        count: 24_000,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "stable-undone-ok",
+        kind: Kind::Undone,
+        outcome: Outcome::Ok,
+        count: 24_000,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "stable-undone-info",
+        kind: Kind::Undone,
+        outcome: Outcome::Info,
+        count: 24_000,
+        missing: false,
+        receipt_clears: false,
+    },
+    Case {
+        label: "stable-undone-err",
+        kind: Kind::Undone,
+        outcome: Outcome::Err,
+        count: 24_000,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "small-deleted-ok",
+        kind: Kind::Deleted,
+        outcome: Outcome::Ok,
+        count: 47,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "small-quarantined-err",
+        kind: Kind::Quarantined,
+        outcome: Outcome::Err,
+        count: 47,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "small-undone-err",
+        kind: Kind::Undone,
+        outcome: Outcome::Err,
+        count: 47,
+        missing: false,
+        receipt_clears: true,
+    },
+    Case {
+        label: "missing-deleted-err",
+        kind: Kind::Deleted,
+        outcome: Outcome::Err,
+        count: 24_000,
+        missing: true,
+        receipt_clears: false,
+    },
+    Case {
+        label: "missing-quarantined-info",
+        kind: Kind::Quarantined,
+        outcome: Outcome::Info,
+        count: 24_000,
+        missing: true,
+        receipt_clears: true,
+    },
+    Case {
+        label: "missing-undone-info",
+        kind: Kind::Undone,
+        outcome: Outcome::Info,
+        count: 24_000,
+        missing: true,
+        receipt_clears: false,
+    },
 ];
 
 fn drive(letter: &str) -> NativeDriveInfo {
@@ -182,7 +286,6 @@ fn analyzed_row(i: usize) -> AnalyzedItem {
     }
 }
 
-
 fn make_state(case: Case) -> AppState {
     let mut state = AppState::new("fabricated-storage".into(), false, false, false);
     state.cleaner_drive = "G".into();
@@ -222,7 +325,9 @@ fn make_state(case: Case) -> AppState {
     });
     state.tree_loading = true;
     state.tree_tracked_count = Some(1);
-    state.selected_safe_paths.insert(PathBuf::from("fabricated-selection"));
+    state
+        .selected_safe_paths
+        .insert(PathBuf::from("fabricated-selection"));
     state.selected_smart_ids.insert("inert-id".into());
     state.clean_scan_id = 41;
     state.completed_clean_scan = Some(41);
@@ -268,7 +373,6 @@ fn owners(rows: &[AnalyzedItem]) -> Vec<[usize; 16]> {
         })
         .collect()
 }
-
 
 fn expected_tone(outcome: Outcome) -> StatusTone {
     match outcome {
@@ -344,7 +448,10 @@ fn local_fabricated_receipt_empty_analyzed_backing_model_exact() {
         assert!(!state.cleaner_busy);
         assert_eq!(state.can_undo, case.outcome != Outcome::Info);
         assert_eq!(state.cleaner_drive, if case.missing { "C" } else { "G" });
-        let banner = state.cleaner_status.as_ref().expect("fabricated receipt status");
+        let banner = state
+            .cleaner_status
+            .as_ref()
+            .expect("fabricated receipt status");
         assert_eq!(banner.tone, expected_tone(case.outcome));
         let expected_text = if invalidates_tree {
             "fabricated local receipt, no operation performed — أعد الفحص لتحديث القائمة"
@@ -396,7 +503,10 @@ fn local_fabricated_receipt_empty_analyzed_backing_model_exact() {
                 format!("{:?}", state.analyzed_items),
                 pre_live_metadata.as_ref().expect("live metadata").as_str()
             );
-            assert_eq!(&owners(&state.analyzed_items), pre_live_owners.as_ref().unwrap());
+            assert_eq!(
+                &owners(&state.analyzed_items),
+                pre_live_owners.as_ref().unwrap()
+            );
         }
 
         let after_receipt_cap = state.analyzed_items.capacity();
@@ -413,7 +523,11 @@ fn local_fabricated_receipt_empty_analyzed_backing_model_exact() {
 
         let eligible = state.analyzed_items.is_empty() && after_receipt_cap * row_bytes >= FLOOR;
         let expected_release = retires && !case.missing && case.count == 24_000;
-        assert_eq!(eligible, expected_release, "actual receipt empty slack: {}", case.label);
+        assert_eq!(
+            eligible, expected_release,
+            "actual receipt empty slack: {}",
+            case.label
+        );
         // Full synthetic state, including historical receipt, selection, and
         // inventory/control data, must be unchanged by the held helper call.
         // All item data is inert; no nested retirement work is counted here.
@@ -456,7 +570,10 @@ fn local_fabricated_receipt_empty_analyzed_backing_model_exact() {
         );
         if !retires {
             assert_eq!(owners(&state.analyzed_items), pre_live_owners.unwrap());
-            assert_eq!(format!("{:?}", state.analyzed_items), pre_live_metadata.unwrap());
+            assert_eq!(
+                format!("{:?}", state.analyzed_items),
+                pre_live_metadata.unwrap()
+            );
         }
 
         cases += 1;
